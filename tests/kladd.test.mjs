@@ -6,7 +6,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -74,19 +74,20 @@ const row = (date, over, under, v = 'Ok', extra = {}) => ({ date, answers: { 'sp
 fs.writeFileSync(path.join(tmp, 'forslag.json'), JSON.stringify({ templateId: 'spr_a', site: 'Testbygg A', by: 'Ola Loggbok', image: 'loggbok.jpg', rows: [
   row('2026-01-29', '6,5', '6,1'), row('2026-02-26', '6,7', '6,2'), row('2026-03-27', '6,6', '6,2', 'Ok', { 'spr.ventil': '?' }), row('2026-04-24', '7,2', '6,1'),
 ] }));
-const tool = (...a) => { try { return { out: execFileSync('node', [path.join(root, 'tools/push-draft.mjs'), ...a], { cwd: tmp, env: { ...process.env, HUB_URL: hubUrl, HUB_CODE: ENV.CODE }, encoding: 'utf8' }), code: 0 }; } catch (e) { return { out: (e.stdout || '') + (e.stderr || ''), code: e.status }; } };
+// Asynkront: Hub kjører i samme prosess og må kunne svare mens verktøyet venter
+const tool = (...a) => new Promise(res => execFile('node', [path.join(root, 'tools/push-draft.mjs'), ...a], { cwd: tmp, env: { ...process.env, HUB_URL: hubUrl, HUB_CODE: ENV.CODE }, encoding: 'utf8' }, (e, out, err) => res({ out: out + err, code: e ? e.code : 0 })));
 
 {
-  const dry = tool('forslag.json');
+  const dry = await tool('forslag.json');
   check('tørrkjøring sender ikke', dry.code === 0 && (await (await call('GET', '/drafts')).json()).items.length === 0, dry.out);
   check('rad allerede registrert i Hub flagges', /Rad 1 .*ALLEREDE REGISTRERT/.test(dry.out), dry.out);
   check('stort trykkavvik flagges', /SJEKK +spr\.over: \+0\.6 bar/.test(dry.out), dry.out);
   check('uleselig punkt står tomt', /Rad 3 .*4 av 6 punkter/.test(dry.out), dry.out);
   check('koden skrives ikke ut', !dry.out.includes(ENV.CODE));
   const badF = path.join(tmp, 'feil.json'); fs.writeFileSync(badF, JSON.stringify({ templateId: 'spr_a', rows: [row('2026-05-26', 'seks', '6,1', 'OK', { 'spr.finnesikke': 'Ok' })] }));
-  const bad = tool('feil.json', '--send');
+  const bad = await tool('feil.json', '--send');
   check('ugyldige svar stoppes', bad.code !== 0 && /ikke et tall/.test(bad.out) && /ikke et gyldig valg/.test(bad.out) && /ukjent punkt spr\.finnesikke/.test(bad.out), bad.out);
-  const sent = tool('forslag.json', '--send');
+  const sent = await tool('forslag.json', '--send');
   check('tre rader sendt', sent.code === 0 && (sent.out.match(/^Sendt rad/gm) || []).length === 3, sent.out);
   const items = (await (await call('GET', '/drafts')).json()).items;
   check('Hub lister tre kladder i én gruppe', items.length === 3 && new Set(items.map(x => x.group)).size === 1 && !!items[0].group);
