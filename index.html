@@ -335,6 +335,14 @@ body::before { background: var(--glass-strong); -webkit-backdrop-filter: var(--b
 .btn.big { border-radius: 27px; }
 .btn.inbox-card { background: var(--tag); color: var(--tag-ink); border-radius: 22px; box-shadow: 0 12px 26px rgba(120,90,0,.18); }
 .btn.inbox-card .inbox-n { background: var(--tag-ink); color: var(--tag); }
+.row-card.hub-draft { padding: 6px 8px 6px 0; } .row-card.hub-draft .row-main { cursor: default; }
+.row-card.hub-draft .btn.start { flex: none; min-width: 84px; }
+.row-card.hub-draft .btn.start.armed { min-width: 0; max-width: 46%; white-space: normal; line-height: 1.2; font-size: 14px; }
+.src-note p { margin: 0 0 10px; color: var(--muted); }
+.pview { position: fixed; inset: 0; z-index: 80; background: #0b0f12; overflow: auto; -webkit-overflow-scrolling: touch; display: flex; align-items: flex-start; justify-content: center; }
+.pview img { max-width: 100%; height: auto; margin: auto; }
+.pview img.full { max-width: none; width: 220%; margin: 0; }
+.pview-x { position: fixed; top: calc(12px + env(safe-area-inset-top, 0px)); right: 12px; }
 .btn.avvik-big { background: var(--bad-fill); border-color: var(--bad-fill); color: #fff; }
 .seg button[data-tone="ok"] { background: var(--ok-fill); } .seg button[data-tone="bad"] { background: var(--bad-fill); } .seg button[data-tone="na"] { background: var(--na-fill); }
 .btn.start { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); border-radius: 22px; padding-inline: 18px; }

@@ -6,7 +6,7 @@
 // Snøvarsel: Cron Trigger (0 */3 * * *) + secrets PUSHOVER_*, TRELLO_*. Test: GET /snow og POST /snow?test=1.
 
 const ORIGINS = ['https://argus.osebergdrift.no', 'https://heose.github.io', 'http://localhost:8000', 'http://127.0.0.1:8000'];
-const MAX_PDF = 20 * 1024 * 1024, MAX_CONTENT = 1024 * 1024;
+const MAX_PDF = 20 * 1024 * 1024, MAX_CONTENT = 1024 * 1024, MAX_DRAFT = 8 * 1024 * 1024, DRAFT_TTL = 30 * 86400;
 const MAX_FAILS = 10, FAIL_WINDOW = 900; // 10 feil kode-forsøk per IP per 15 min
 
 // Sammenligner uten å røpe hvor langt forsøket kom
@@ -246,7 +246,7 @@ const cors = req => {
   return {
     'Access-Control-Allow-Origin': ORIGINS.includes(o) ? o : ORIGINS[0],
     'Access-Control-Allow-Headers': 'content-type, x-argus-code',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
   };
@@ -425,6 +425,47 @@ export default {
           cursor = l.list_complete ? null : l.cursor;
         } while (cursor && items.length < 1000);
         return json(req, { items });
+      }
+
+      // Kladder fra Claude Code (tolket loggbok): PUT /draft/:id, GET /drafts, GET /draft/:id, DELETE /draft/:id
+      // Kladden: { app:'oseberg-inspeksjon', version:1, group?, inspections:[ins], photos:[{id,w,h,data}] } – samme format som sikkerhetskopien.
+      // Lista ligger i metadata, så GET /drafts koster ett list-kall og ingen lesinger.
+      if (req.method === 'GET' && p[0] === 'drafts' && !p[1]) {
+        const items = []; let cursor;
+        do {
+          const l = await env.ARGUS.list({ prefix: 'draft:', cursor });
+          for (const k of l.keys) if (k.metadata) items.push(k.metadata);
+          cursor = l.list_complete ? null : l.cursor;
+        } while (cursor);
+        items.sort((a, b) => (a.group || '').localeCompare(b.group || '') || (a.date || '').localeCompare(b.date || ''));
+        return json(req, { items });
+      }
+      if (p[0] === 'draft' && p[1] && /^[\w-]{3,64}$/.test(p[1]) && !p[2]) {
+        const dk = `draft:${p[1]}`;
+        if (req.method === 'GET') {
+          const v = await env.ARGUS.get(dk);
+          if (!v) return json(req, { error: 'Finnes ikke' }, 404);
+          return new Response(v, { headers: { ...cors(req), 'content-type': 'application/json' } });
+        }
+        if (req.method === 'DELETE') { await env.ARGUS.delete(dk); await bump(env); return json(req, { ok: true }); }
+        if (req.method === 'PUT') {
+          if (parseInt(req.headers.get('content-length') || '0', 10) > MAX_DRAFT) return json(req, { error: 'Kladden er for stor' }, 413);
+          const src = await req.text();
+          if (src.length > MAX_DRAFT) return json(req, { error: 'Kladden er for stor' }, 413);
+          let d; try { d = JSON.parse(src); } catch (e) { return json(req, { error: 'Ugyldig JSON' }, 400); }
+          const ins = d && Array.isArray(d.inspections) && d.inspections.length === 1 ? d.inspections[0] : null;
+          if (!ins || ins.id !== p[1] || !ins.templateId || !/^\d{4}-\d{2}-\d{2}$/.test(ins.date || '') || typeof ins.answers !== 'object') return json(req, { error: 'Ugyldig kladd: én inspeksjon med id, templateId, date og answers' }, 400);
+          const photos = Array.isArray(d.photos) ? d.photos : [];
+          if (photos.length > 10) return json(req, { error: 'For mange bilder' }, 400);
+          for (const ph of photos) {
+            if (!ph || typeof ph.id !== 'string' || typeof ph.data !== 'string') return json(req, { error: 'Ugyldig bilde' }, 400);
+            let u; try { u = fromB64(ph.data.slice(0, 8)); } catch (e) { return json(req, { error: 'Ugyldig bilde' }, 400); }
+            if (u[0] !== 0xFF || u[1] !== 0xD8 || u[2] !== 0xFF) return json(req, { error: 'Bare JPEG-bilder er tillatt.' }, 400);
+          }
+          const meta = { id: p[1], templateId: cut(ins.templateId, 40), site: cut(ins.site, 20), date: ins.date, by: cut(ins.by, 40), note: cut(ins.note, 120), group: cut(d.group, 40), at: Date.now(), user: cut(user.name, 30) };
+          await env.ARGUS.put(dk, src, { expirationTtl: DRAFT_TTL, metadata: meta }); await bump(env);
+          return json(req, { ok: true, bytes: src.length });
+        }
       }
 
       // GET /month/YYYY-MM

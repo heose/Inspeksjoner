@@ -24,7 +24,7 @@ const COUNTED = ['yn', 'ok', 'okm', 'choice', 'multi', 'number', 'photo'];   // 
 /* ---------- Hjelpere ---------- */
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const APP_VERSION = '2026-11-16 glass';
+const APP_VERSION = '2026-12-08 kladder fra Hub';
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 const todayISO = () => iso(new Date());
@@ -80,6 +80,7 @@ S.hubMonths = {};
 try { const o = JSON.parse(localStorage.getItem('insp-hub') || 'null'); if (o && o.months) S.hubMonths = o.months; else if (o && o.ym) S.hubMonths = { [o.ym]: { rows: o.rows || [], at: o.at || 0 } }; } catch (e) { S.hubMonths = {}; }
 try { S.hubRev = localStorage.getItem('insp-rev') || null; } catch (e) { S.hubRev = null; }
 S.hubActs = {};
+try { const o = JSON.parse(localStorage.getItem('insp-drafts') || 'null'); S.hubDrafts = o && Array.isArray(o.items) ? o.items : null; } catch (e) { S.hubDrafts = null; }
 try { const o = JSON.parse(localStorage.getItem('insp-acts') || 'null'); if (o && o.items) S.hubActs = o.items; } catch (e) { S.hubActs = {}; }
 const saveSettings = () => { try { localStorage.setItem('insp-settings', JSON.stringify(S.settings)); } catch (e) {} };
 try { const c = JSON.parse(localStorage.getItem('insp-content') || 'null'); if (c && c.src) { applyContent(c.src); S.contentAt = c.at; } } catch (e) { console.error('Innhold', e); }
@@ -656,6 +657,7 @@ function renderToday() {
   let h = installHint();
   { const nNy = (S.inbox || []).filter(x => x.status === 'ny').length;
     if (nNy) h += `<button class="btn inbox-card" data-act="inbox-open"><span class="inbox-n">${nNy}</span><span>${nNy === 1 ? 'Ny innmelding' : 'Nye innmeldinger'} fra eksterne venter på godkjenning</span><span class="chev" aria-hidden="true">›</span></button>`; }
+  h += hubDraftsHTML();
   if (drafts.length) {
     h += `<section><h2 class="h2">Pågår</h2><div class="list">${drafts.map(i => {
       const st = stats(i); const t = TPL[i.templateId];
@@ -881,6 +883,8 @@ function renderIns() {
       <label class="fld"><span>Dato</span><input id="m-date" type="date" data-meta="date" value="${esc(ins.date)}"></label>
       <label class="fld"><span>Utført av</span><input id="m-by" data-meta="by" value="${esc(ins.by)}"></label>
     </div>${ins.status !== 'complete' ? `<div class="meta-act"><button class="link danger" data-act="del-draft" data-id="${ins.id}">Slett kladd</button></div>` : ''}</section>`;
+  if (ins.note || (ins.photos || []).length) h += `<section class="panel src-note"><h3 class="h3">Kilde</h3>
+    ${ins.note ? `<p>${esc(ins.note)}</p>` : ''}${(ins.photos || []).length ? `<div class="thumbs">${ins.photos.map((pid, ix) => `<button class="thumb" data-act="src-photo" data-id="${esc(pid)}" aria-label="Vis loggbokbilde ${ix + 1}"><img data-pid="${esc(pid)}" alt="Loggbok"></button>`).join('')}</div>` : ''}</section>`;
   if (ins.templateId === 'avvik') {
     const site = SITES.find(x => x.id === ins.siteId);
     h += `<section class="panel avf"><h2 class="h3">Hvor er avviket?</h2>
@@ -1228,6 +1232,8 @@ document.addEventListener('click', async e => {
     case 'lk-up': case 'lk-down': { const a = S.linkDraft, i = a.findIndex(x => x.id === b.dataset.id), j = act === 'lk-up' ? i - 1 : i + 1; if (i >= 0 && j >= 0 && j < a.length) { [a[i], a[j]] = [a[j], a[i]]; render(); } break; }
     case 'lk-del': if (b.dataset.armed) { S.linkDraft = S.linkDraft.filter(x => x.id !== b.dataset.id); render(); } else arm(b, 'Trykk igjen for å slette'); break;
     case 'lk-save': await lkSave(); break;
+    case 'hd-get': await hdGet(b.dataset.id, b); break;
+    case 'src-photo': showPhoto(b.dataset.id); break;
     case 'inbox-open': S.view = 'inbox'; render(); window.scrollTo(0, 0); loadInboxPics(); hubSync(); break;
     case 'ib-ok': await ibApprove(b.dataset.id, b); break;
     case 'ib-no':
@@ -1247,6 +1253,7 @@ async function deleteIns(id) {
   delete chains[id];
   await DB.del('inspections', id);
   for (const a of Object.values(victim.answers || {})) for (const p of [...(a.photos || []), ...(a.actions || []).flatMap(z => z.photos || [])]) DB.del('photos', p);
+  for (const p of victim.photos || []) if (!Object.values(S.ins).some(i => (i.photos || []).includes(p))) DB.del('photos', p);   // loggbokbildet kan deles av flere kladder
   anlCache = null; openCache = null; runCache = null;
 }
 function arm(b, label) {
@@ -1480,6 +1487,7 @@ async function buildReport(ins) {
     pnum[pid] = ++pc;
     pinfo[pid] = { ...(await reportPhoto(rec)), cap };
   };
+  for (const pid of ins.photos || []) await loadPhoto(pid, 'Loggbok');
   for (const x of items) for (const pid of [...(ins.answers[x.key]?.photos || []), ...((ins.answers[x.key]?.actions || []).flatMap(z => z.photos || []))]) await loadPhoto(pid, secTitle(x) + '  ›  ' + x.it.label);
   // Bilder vises rett under teksten de hører til (punkt, handling, avvik), ikke samlet til slutt
   const thumbsOf = pids => pids.filter(p => pinfo[p]).map(p => { const pi = pinfo[p]; let w = 34, h = w * pi.h / pi.w; if (h > 26) { h = 26; w = h * pi.w / pi.h; } return { p, pi, w, h }; });
@@ -1503,6 +1511,9 @@ async function buildReport(ins) {
   d.text(stLab, W - M - stw / 2, y - 0.8, { size: 9, bold: true, color: done ? RC.ok : RC.na, align: 'center' });
   y += 6.5; d.text([ins.site, fmt(ins.date), ins.by].filter(Boolean).join('   ·   '), M, y, { size: 10, color: RC.muted });
   y += 7;
+  // Kilde (kladd tolket fra loggbok): notatet og bildet av loggboka rett under toppen
+  if (ins.note) d.wrap(ins.note, 9, false, CW).forEach(l => { d.text(l, M, y - 1, { size: 9, color: RC.muted }); y += 4.4; });
+  { const sth = thumbsOf(ins.photos || []); if (sth.length) y = drawThumbs(sth, M, y) + 1; }
   const tiles = [['Punkter', st.total, RC.ink], ['Ok', nOk, RC.ok], ['Avvik', st.flags, st.flags ? RC.bad : RC.ink], ['Handlinger', st.actions, st.actions ? RC.bad : RC.ink], ['Bilder', pc, RC.ink]];
   const tw = (CW - 4 * 3) / 5;
   if (!meterRep) tiles.forEach(([lab, val, col], i) => {
@@ -1676,6 +1687,69 @@ async function buildReport(ins) {
     d.text(`Side ${i + 1} av ${n}`, W - M, 289, { size: 8, color: RC.muted, align: 'right' });
   }
   return d.output();
+}
+
+
+/* ---------- Kladder fra Hub ----------
+   Claude Code tolker håndskrevne loggbøker og sender én kladd per runde til Hub (tools/push-draft.mjs).
+   Kladder fra samme loggbokside har samme «group» og hentes samlet. Formatet er det samme som i sikkerhetskopien. */
+function setHubDrafts(items) {
+  S.hubDrafts = items;
+  try { localStorage.setItem('insp-drafts', JSON.stringify({ items, at: Date.now() })); } catch (e) {}
+}
+function hubDraftGroups() {
+  const g = {};
+  for (const x of S.hubDrafts || []) if (!S.ins[x.id]) (g[x.group || x.id] ||= []).push(x);
+  return Object.entries(g).map(([id, items]) => ({ id, items: items.sort((a, b) => (a.date || '').localeCompare(b.date || '')) }));
+}
+function hubDraftsHTML() {
+  if (!hubCfg()) return '';
+  const gs = hubDraftGroups(); if (!gs.length) return '';
+  return `<section><h2 class="h2">Kladder fra Hub <span class="count">${gs.reduce((n, g) => n + g.items.length, 0)}</span></h2><div class="list">${gs.map(g => {
+    const f = g.items[0], l = g.items[g.items.length - 1], t = TPL[f.templateId], n = g.items.length;
+    const site = SITES.find(x => x.id === f.site)?.name || SITES.find(x => x.tpls.includes(f.templateId))?.name || f.site || '';
+    const when = n > 1 ? `${n} runder, ${fmt(f.date)}–${fmt(l.date)}` : fmt(f.date);
+    return `<div class="row-card hub-draft"><div class="row-main"><span class="rc-title">${esc(t ? t.name : 'Ukjent sjekkliste')}</span>
+      <span class="rc-sub">${esc(site)} · ${esc(when)}</span>${f.note ? `<span class="rc-sub muted">${esc(f.note)}</span>` : ''}</div>
+      <button class="btn start primary" data-act="hd-get" data-id="${esc(g.id)}"${t ? '' : ' disabled'} aria-label="Hent ${esc(t ? t.name : 'kladd')}">Hent</button></div>`;
+  }).join('')}</div></section>`;
+}
+async function hdGet(gid, b) {
+  const g = hubDraftGroups().find(x => x.id === gid); if (!g || S.hdBusy) return;
+  const tid = g.items[0].templateId, mine = Object.values(S.ins).find(i => i.templateId === tid && i.status !== 'complete');
+  if (mine && !b.dataset.armed) return arm(b, 'Har kladd fra før. Hent likevel?');
+  S.hdBusy = true; b.disabled = true; b.textContent = 'Henter…';
+  const got = [];
+  try {
+    for (const x of g.items) {
+      const data = await hubFetch('GET', '/draft/' + x.id);
+      if (data.app !== 'oseberg-inspeksjon') throw new Error('Ukjent format');
+      for (const p of data.photos || []) {
+        if (await DB.get('photos', p.id).catch(() => null)) continue;
+        const bin = Uint8Array.from(atob(p.data), c => c.charCodeAt(0));
+        await DB.put('photos', { id: p.id, w: p.w, h: p.h, blob: new Blob([bin], { type: 'image/jpeg' }) });
+      }
+      for (const i of data.inspections || []) {
+        if (!TPL[i.templateId]) throw new Error('Sjekklista finnes ikke på telefonen. Oppdater innholdet først.');
+        const ins = { ...i, status: 'draft', by: i.by || S.settings.by, answers: i.answers || {}, repeats: i.repeats || {}, createdAt: i.createdAt || Date.now(), updatedAt: Date.now() };
+        S.ins[ins.id] = ins; await DB.put('inspections', clone(ins)); got.push(ins);
+      }
+      try { await hubFetch('DELETE', '/draft/' + x.id); } catch (e) { console.warn('Kunne ikke slette kladden i Hub', e); }
+      S.hubDrafts = (S.hubDrafts || []).filter(y => y.id !== x.id);
+    }
+  } catch (e) { toast('Kunne ikke hente kladden: ' + (e.status ? hubErr(e) : e.message), 6000); }
+  setHubDrafts(S.hubDrafts || []);
+  anlCache = null; openCache = null; runCache = null; S.hdBusy = false;
+  if (got.length === 1) openIns(got[0].id);
+  else { render(); if (got.length) toast(`${got.length} kladder lagt under «Pågår»`); }
+}
+function showPhoto(id) {
+  const src = URLS[id]; if (!src) return;
+  const o = document.createElement('div'); o.className = 'pview'; o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Loggbokbilde');
+  o.innerHTML = `<img src="${src}" alt="Loggbok"><button class="btn pview-x" aria-label="Lukk">Lukk</button>`;
+  o.querySelector('img').addEventListener('click', e => e.target.classList.toggle('full'));
+  o.querySelector('.pview-x').addEventListener('click', () => { o.remove(); document.body.classList.remove('noscroll'); });
+  document.body.appendChild(o); document.body.classList.add('noscroll');
 }
 
 /* ---------- Sikkerhetskopi ---------- */
@@ -1980,6 +2054,7 @@ async function hubSync(manual) {
     try { await loadLinks(); } catch (e) { if (e.status === 401) throw e; }
     if (manual === true || S.view === 'inbox' || !S.inbox || (rev ? !idle : now - (S.inboxAt || 0) > 300e3)) {
       try { S.inbox = (await hubFetch('GET', '/inbox')).items || []; S.inboxAt = now; } catch (e) { if (e.status === 401) throw e; S.inbox = S.inbox || null; }
+      try { setHubDrafts((await hubFetch('GET', '/drafts')).items || []); } catch (e) { if (e.status === 401) throw e; }   // 404: Hub uten kladd-støtte ennå
     }
     S.actsErr = null;
     const pullNow = manual === true || (rev ? !idle : now - (S.actsAt || 0) > 120e3) || Object.values(S.hubActs).some(r => r.dirty);

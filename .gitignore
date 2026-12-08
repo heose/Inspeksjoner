@@ -1,2 +1,5 @@
 content.js
 *.content.js
+
+# Hemmeligheter for tools/push-draft
+.env
