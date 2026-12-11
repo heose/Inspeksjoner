@@ -10,6 +10,8 @@
 //   node tools/push-draft.mjs --template <id>         vis punkt-ID-ene i en sjekkliste
 //
 // HUB_URL og HUB_CODE leses fra .env i repoet eller fra miljøet. Koden skrives aldri ut.
+// Uten HUB_CODE sendes ingen x-argus-code; da må en proxy legge den på (Claude Code-skyen: nettverkshemmelighet).
+// Node bruker bare HTTPS_PROXY med NODE_USE_ENV_PROXY=1 (Node >= 22.21).
 //
 // Forslagsfila (JSON):
 // {
@@ -42,14 +44,15 @@ function env() {
     const m = l.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/); if (m) o[m[1]] = m[2].replace(/^(['"])(.*)\1$/, '$2');
   }
   const url = (process.env.HUB_URL || o.HUB_URL || '').replace(/\/+$/, ''), code = process.env.HUB_CODE || o.HUB_CODE || '';
-  if (!url || !code) die('HUB_URL og HUB_CODE mangler (.env eller miljøvariabler).');
+  if (!url) die('HUB_URL mangler (.env eller miljøvariabel).');
+  if (!code && !process.env.HTTPS_PROXY) die('HUB_CODE mangler, og ingen proxy kan legge på koden.');
   return { url, code };
 }
 function die(m) { console.error('Feil: ' + m); process.exit(1); }
 
 let HUB;
 async function hub(method, p, body) {
-  const r = await fetch(HUB.url + p, { method, headers: { 'x-argus-code': HUB.code, ...(body ? { 'content-type': 'application/json' } : {}) }, body });
+  const r = await fetch(HUB.url + p, { method, headers: { ...(HUB.code ? { 'x-argus-code': HUB.code } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body });
   let j = null; try { j = await r.json(); } catch (e) {}
   if (!r.ok) { const e = new Error(`${method} ${p}: ${r.status} ${(j && j.error) || ''}`.trim()); e.status = r.status; throw e; }
   return j;
