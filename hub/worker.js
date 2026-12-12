@@ -361,15 +361,20 @@ export default {
     // OAuth-oppslag fra Claude-connectoren: Hub har ingen innlogging. Rent 404 uten å telle som feil kode,
     // ellers tror claude.ai at connectoren krever innlogging (401) og sperrer etter 10 forsøk.
     if (p[0] === '.well-known') return new Response(JSON.stringify({ error: 'Finnes ikke' }), { status: 404, headers: { 'content-type': 'application/json' } });
+    // /mcp/<MCP_KEY>: connector for Claude (egen nøkkel i adressen, bare kladder og lesing av sjekklister).
+    // Egen feilteller: claude.ai kaller fra delte adresser, så feil her skal ikke sperre appen, og omvendt.
+    if (p[0] === 'mcp') {
+      const ip = req.headers.get('CF-Connecting-IP') || 'ukjent', mk = 'mcpfail:' + ip;
+      const mf = parseInt(await env.ARGUS.get(mk) || '0', 10);
+      const J = (b, st) => new Response(JSON.stringify(b), { status: st, headers: { 'content-type': 'application/json' } });
+      if (mf >= MAX_FAILS) return J(rpcErr(null, -32000, 'For mange forsøk med feil nøkkel. Vent 15 minutter.'), 429);
+      const key = SECRET(env, 'mcp_key');
+      if (!key || key.length < 24 || p.length !== 2 || !same(key, p[1])) { await env.ARGUS.put(mk, String(mf + 1), { expirationTtl: FAIL_WINDOW }); return J({ error: 'Ukjent adresse' }, 404); }
+      try { return await mcp(req, env); } catch (e) { return J(rpcErr(null, -32603, 'Noe gikk galt'), 500); }
+    }
     const ip = req.headers.get('CF-Connecting-IP') || 'ukjent', failKey = 'fail:' + ip;
     const fails = parseInt(await env.ARGUS.get(failKey) || '0', 10);
     if (fails >= MAX_FAILS) return json(req, { error: 'For mange forsøk. Vent 15 minutter.' }, 429);
-    // /mcp/<MCP_KEY>: connector for Claude (egen nøkkel i adressen, bare kladder og lesing av sjekklister)
-    if (p[0] === 'mcp') {
-      const key = SECRET(env, 'mcp_key');
-      if (!key || key.length < 24 || p.length !== 2 || !same(key, p[1])) { await env.ARGUS.put(failKey, String(fails + 1), { expirationTtl: FAIL_WINDOW }); return new Response(JSON.stringify({ error: 'Ukjent adresse' }), { status: 404, headers: { 'content-type': 'application/json' } }); }
-      try { return await mcp(req, env); } catch (e) { return new Response(JSON.stringify(rpcErr(null, -32603, 'Noe gikk galt')), { status: 500, headers: { 'content-type': 'application/json' } }); }
-    }
     const user = who(req, env);
     if (!user) { await env.ARGUS.put(failKey, String(fails + 1), { expirationTtl: FAIL_WINDOW }); return json(req, { error: 'Feil kode' }, 401); }
 

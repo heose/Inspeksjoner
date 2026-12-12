@@ -36,12 +36,17 @@ await call('PUT', '/log/x1', JSON.stringify({ id: 'x1', tpl: 'uke_a', date: '202
 check('feil nøkkel gir 404', (await rpc('initialize', {}, 'feil-nokkel-abcdefghijklmnopqrstu')).status === 404);
 check('kort nøkkel i miljøet avvises', (await worker.fetch(new Request('https://hub.test/mcp/kort', { method: 'POST', body: '{}' }), { ...ENV, MCP_KEY: 'kort' })).status === 404);
 check('x-argus-code gir ikke tilgang til /mcp uten nøkkel', (await call('POST', '/mcp', '{}')).status === 404);
-kv.delete('fail:ukjent');
+kv.delete('fail:ukjent'); kv.delete('mcpfail:ukjent');
 for (const p of ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp/' + KEY, '/.well-known/oauth-authorization-server']) {
   const r = await worker.fetch(new Request('https://hub.test' + p), ENV);
   check('oppslag ' + p.split('/')[2] + ' gir 404 uten kode', r.status === 404 && !r.headers.get('www-authenticate'));
 }
-check('oppslagene teller ikke som feil', !kv.has('fail:ukjent'));
+check('oppslagene teller ikke som feil', !kv.has('fail:ukjent') && !kv.has('mcpfail:ukjent'));
+kv.delete('mcpfail:ukjent');
+for (let i = 0; i < 10; i++) await rpc('ping', {}, 'feil-nokkel-abcdefghijklmnopqrstu');
+check('10 feil nøkler sperrer /mcp', (await rpc('ping', {})).status === 429);
+check('men sperrer ikke appen', (await call('GET', '/ping')).status === 200);
+kv.delete('mcpfail:ukjent');
 
 const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
 check('initialize', init.status === 200 && init.j.result.serverInfo.name === 'argus-hub' && init.j.result.capabilities.tools);

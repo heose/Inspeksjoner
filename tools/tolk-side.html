@@ -122,7 +122,7 @@ const mcpMsg = e => ({
   blocked_by_policy: 'Verktøyet er ikke tilgjengelig her.',
   held_export: e.message || 'Connectorer kan ikke brukes i denne visningen.',
   tool_error: 'Hub sa nei: ' + (((e.result || {}).structuredContent || {}).error || e.message || ''),
-}[e && e.code] || 'Noe gikk galt mot Hub' + (e && e.code ? ` (${e.code})` : '') + '.');
+}[e && e.code] || 'Noe gikk galt mot Hub' + (e && e.code ? ` (${e.code}${e.message ? ': ' + String(e.message).slice(0, 160) : ''})` : '') + '.');
 
 async function hub(tool, input, opts) {
   if (!mcp) throw { code: 'not_granted' };
