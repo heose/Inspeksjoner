@@ -103,3 +103,14 @@ Nye egenskaper i sjekklister (kan brukes i alle maler):
 - `min` / `max` på `type: 'number'` – verdi utenfor grensen blir avvik (rødt i skjema og PDF, med «Krav: minst 65 °C»).
 - Gjentatt seksjon med `nameItem: 'navn'` – overskriften viser navnet (f.eks. leietakeren) i stedet for «Leietaker 3». `names: [...]` er listen første gang; senere runder starter med leietakerne fra forrige fullførte runde.
 - `overview: ['status', 'antall', ...]` – oversikt øverst i seksjonen med én rad per leietaker (status, valgte svar, avvik), og tabell i PDF. `short` på et punkt gir kort kolonnenavn. `overviewTitle` gir egen tittel.
+
+## Connector for Claude: tolk bilder til kladder (`/mcp`)
+
+Siden «Tolk til Argus» (en Claude-side, kilde i `tools/tolk-side.html`) tolker bilder av loggbøker, skjema og målere med Claude-abonnementet og sender kladdene til Hub gjennom en connector. Hub-koden (`x-argus-code`) ligger aldri i siden.
+
+1. Lim inn nyeste `hub/worker.js` og Deploy.
+2. Worker → Settings → Variables and Secrets → secret `MCP_KEY`: en lang, tilfeldig nøkkel (minst 24 tegn, bare bokstaver og tall).
+3. claude.ai → Innstillinger → Connectors → Legg til egendefinert connector. Navn: `Argus Hub` (nøyaktig). Adresse: `https://<din-hub>/mcp/<MCP_KEY>`. Ingen innlogging.
+4. Åpne siden «Tolk til Argus» i claude.ai og godkjenn connectoren og bildetolkning første gang.
+
+Nøkkelen gir bare tilgang til fire verktøy: lese innholdsfila, liste kladder, se hvilke datoer som er registrert i en måned, og legge inn nye kladder. Den kan ikke slette, endre logg eller laste opp innhold. Lekker adressen, bytt `MCP_KEY` og oppdater connectoren. Feil nøkkel teller som feil kode (10 per 15 min sperrer adressen).

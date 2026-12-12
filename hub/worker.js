@@ -1,12 +1,12 @@
 // Argus Hub – Cloudflare Worker (gratisnivå)
 // Oppsett: se hub/README.md
 // Bindinger: KV-namespace "ARGUS".
-// Secrets: CODE (felles kode, administrator), eller CODES (JSON: {"henrik":"kode1","kari":"kode2"}) og ADMINS (navn, kommaseparert).
+// Secrets: MCP_KEY (valgfri, minst 24 tegn: connector for Claude på /mcp/<MCP_KEY>). CODE (felles kode, administrator), eller CODES (JSON: {"henrik":"kode1","kari":"kode2"}) og ADMINS (navn, kommaseparert).
 // Ekstern innmelding: secret TURNSTILE_SECRET (robotsjekk). Åpen adresse: POST /melding. Resten krever kode.
 // Snøvarsel: Cron Trigger (0 */3 * * *) + secrets PUSHOVER_*, TRELLO_*. Test: GET /snow og POST /snow?test=1.
 
 const ORIGINS = ['https://argus.osebergdrift.no', 'https://heose.github.io', 'http://localhost:8000', 'http://127.0.0.1:8000'];
-const MAX_PDF = 20 * 1024 * 1024, MAX_CONTENT = 1024 * 1024;
+const MAX_PDF = 20 * 1024 * 1024, MAX_CONTENT = 1024 * 1024, MAX_DRAFT = 8 * 1024 * 1024, DRAFT_TTL = 30 * 86400;
 const MAX_FAILS = 10, FAIL_WINDOW = 900; // 10 feil kode-forsøk per IP per 15 min
 
 // Sammenligner uten å røpe hvor langt forsøket kom
@@ -241,12 +241,104 @@ async function melding(req, env) {
   return json(req, { ok: true });
 }
 
+// Lagrer én kladd (samme format som sikkerhetskopien). Brukes av PUT /draft/:id og MCP-verktøyet send_kladd.
+async function saveDraft(env, id, src, userName) {
+  if (!/^[\w-]{3,64}$/.test(id || '')) return { error: 'Ugyldig id', status: 400 };
+  if (src.length > MAX_DRAFT) return { error: 'Kladden er for stor', status: 413 };
+  let d; try { d = JSON.parse(src); } catch (e) { return { error: 'Ugyldig JSON', status: 400 }; }
+  const ins = d && Array.isArray(d.inspections) && d.inspections.length === 1 ? d.inspections[0] : null;
+  if (!ins || ins.id !== id || !ins.templateId || !/^\d{4}-\d{2}-\d{2}$/.test(ins.date || '') || !ins.answers || typeof ins.answers !== 'object') return { error: 'Ugyldig kladd: én inspeksjon med id, templateId, date og answers', status: 400 };
+  const photos = Array.isArray(d.photos) ? d.photos : [];
+  if (photos.length > 10) return { error: 'For mange bilder', status: 400 };
+  for (const ph of photos) {
+    if (!ph || typeof ph.id !== 'string' || typeof ph.data !== 'string') return { error: 'Ugyldig bilde', status: 400 };
+    let u; try { u = fromB64(ph.data.slice(0, 8)); } catch (e) { return { error: 'Ugyldig bilde', status: 400 }; }
+    if (u[0] !== 0xFF || u[1] !== 0xD8 || u[2] !== 0xFF) return { error: 'Bare JPEG-bilder er tillatt.', status: 400 };
+  }
+  const meta = { id, templateId: cut(ins.templateId, 40), site: cut(ins.site, 20), date: ins.date, by: cut(ins.by, 40), note: cut(ins.note, 120), group: cut(d.group, 40), at: Date.now(), user: cut(userName, 30) };
+  await env.ARGUS.put(`draft:${id}`, src, { expirationTtl: DRAFT_TTL, metadata: meta }); await bump(env);
+  return { ok: true, id, bytes: src.length };
+}
+async function listDrafts(env) {
+  const items = []; let cursor;
+  do {
+    const l = await env.ARGUS.list({ prefix: 'draft:', cursor });
+    for (const k of l.keys) if (k.metadata) items.push(k.metadata);
+    cursor = l.list_complete ? null : l.cursor;
+  } while (cursor);
+  return items.sort((a, b) => (a.group || '').localeCompare(b.group || '') || (a.date || '').localeCompare(b.date || ''));
+}
+
+// ---------- MCP (connector i claude.ai) ----------
+// POST /mcp/<MCP_KEY>: Streamable HTTP uten økter, JSON-svar. Nøkkelen er en egen secret (MCP_KEY) og gir bare
+// tilgang til verktøyene under: lese sjekklistene, se kladdene og legge inn nye kladder. Ingen sletting, ingen logg.
+const MCP_TOOLS = [
+  { name: 'hent_innhold', description: 'Henter innholdsfilen i Argus (sjekklister, bygg, anlegg) som skriptkilde: { src, at }. src er en funksjonskropp som returnerer { TEMPLATES, SITES, ... }.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'list_kladder', description: 'Lister kladdene som ligger i Hub og venter på å bli hentet i Argus.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'hent_maned', description: 'Lister registrerte inspeksjoner i en måned (sammendrag: tpl, date, name), for å unngå doble registreringer.',
+    inputSchema: { type: 'object', properties: { ym: { type: 'string', pattern: '^\\d{4}-\\d{2}$', description: 'ÅÅÅÅ-MM' } }, required: ['ym'], additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'send_kladd', description: 'Legger én kladd i Hub. Telefonen henter den under «Kladder fra Hub». kladd = { app:"oseberg-inspeksjon", version:1, group?, inspections:[ins], photos:[{id,w,h,data}] }, der ins.id er lik id og bilder er JPEG i base64.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', pattern: '^[\\w-]{3,64}$' }, kladd: { type: 'object' } }, required: ['id', 'kladd'] }, annotations: { readOnlyHint: false, destructiveHint: false } },
+];
+const rpc = (id, result) => ({ jsonrpc: '2.0', id, result });
+const rpcErr = (id, code, message) => ({ jsonrpc: '2.0', id, error: { code, message } });
+const toolOut = (data, isError) => ({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data, ...(isError ? { isError: true } : {}) });
+async function mcpTool(env, name, a) {
+  a = a || {};
+  if (name === 'hent_innhold') {
+    const { value, metadata } = await env.ARGUS.getWithMetadata('content');
+    if (!value) return toolOut({ error: 'Ingen innhold i Hub' }, true);
+    return toolOut({ src: value, at: (metadata && metadata.at) || 0 });
+  }
+  if (name === 'list_kladder') return toolOut({ items: await listDrafts(env) });
+  if (name === 'hent_maned') {
+    if (!/^\d{4}-\d{2}$/.test(a.ym || '')) return toolOut({ error: 'ym må være ÅÅÅÅ-MM' }, true);
+    const rows = []; let cursor;
+    do {
+      const l = await env.ARGUS.list({ prefix: `log:${a.ym}:`, cursor });
+      const vals = await Promise.all(l.keys.map(k => env.ARGUS.get(k.name)));
+      for (const v of vals) if (v) { const x = JSON.parse(v); rows.push({ id: x.id, tpl: x.tpl, date: x.date, name: x.name }); }
+      cursor = l.list_complete ? null : l.cursor;
+    } while (cursor);
+    return toolOut({ ym: a.ym, rows });
+  }
+  if (name === 'send_kladd') {
+    const r = await saveDraft(env, a.id, JSON.stringify(a.kladd || null), 'claude');
+    return toolOut(r.error ? { error: r.error } : r, !!r.error);
+  }
+  return null;
+}
+async function mcp(req, env) {
+  const H = { 'content-type': 'application/json' };
+  const out = (body, status = 200) => new Response(body == null ? null : JSON.stringify(body), { status, headers: H });
+  if (req.method !== 'POST') return out(rpcErr(null, -32000, 'Bare POST'), 405);
+  if (parseInt(req.headers.get('content-length') || '0', 10) > MAX_DRAFT + 65536) return out(rpcErr(null, -32600, 'For stor'), 413);
+  let m; try { m = await req.json(); } catch (e) { return out(rpcErr(null, -32700, 'Ugyldig JSON'), 400); }
+  if (Array.isArray(m)) return out(rpcErr(null, -32600, 'Batch støttes ikke'), 400);
+  if (!m || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return out(rpcErr(m && m.id, -32600, 'Ugyldig forespørsel'), 400);
+  if (m.id === undefined) return out(null, 202);   // varsel (notifications/initialized o.l.)
+  const P = m.params || {};
+  if (m.method === 'initialize') return out(rpc(m.id, {
+    protocolVersion: /^\d{4}-\d{2}-\d{2}$/.test(P.protocolVersion || '') ? P.protocolVersion : '2025-06-18',
+    capabilities: { tools: {} }, serverInfo: { name: 'argus-hub', version: '1.0.0' },
+    instructions: 'Argus Hub: les sjekklister og legg inn kladder som Henrik fullfører i Argus-appen.' }));
+  if (m.method === 'ping') return out(rpc(m.id, {}));
+  if (m.method === 'tools/list') return out(rpc(m.id, { tools: MCP_TOOLS }));
+  if (m.method === 'tools/call') {
+    const r = await mcpTool(env, P.name, P.arguments);
+    return out(r ? rpc(m.id, r) : rpcErr(m.id, -32602, 'Ukjent verktøy'));
+  }
+  return out(rpcErr(m.id, -32601, 'Ukjent metode'));
+}
+
 const cors = req => {
   const o = req.headers.get('Origin');
   return {
     'Access-Control-Allow-Origin': ORIGINS.includes(o) ? o : ORIGINS[0],
     'Access-Control-Allow-Headers': 'content-type, x-argus-code',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
   };
@@ -266,6 +358,20 @@ export default {
     if (p[0] === 'melding' && p[1] === 'config' && !p[2] && req.method === 'GET') { try { return await meldingConfig(req, env, url); } catch (e) { return json(req, { error: 'Noe gikk galt' }, 500); } }
     if (p[0] === 'melding' && !p[1]) { try { return await melding(req, env); } catch (e) { return json(req, { error: 'Noe gikk galt. Prøv igjen, eller ring.' }, 500); } }
 
+    // OAuth-oppslag fra Claude-connectoren: Hub har ingen innlogging. Rent 404 uten å telle som feil kode,
+    // ellers tror claude.ai at connectoren krever innlogging (401) og sperrer etter 10 forsøk.
+    if (p[0] === '.well-known') return new Response(JSON.stringify({ error: 'Finnes ikke' }), { status: 404, headers: { 'content-type': 'application/json' } });
+    // /mcp/<MCP_KEY>: connector for Claude (egen nøkkel i adressen, bare kladder og lesing av sjekklister).
+    // Egen feilteller: claude.ai kaller fra delte adresser, så feil her skal ikke sperre appen, og omvendt.
+    if (p[0] === 'mcp') {
+      const ip = req.headers.get('CF-Connecting-IP') || 'ukjent', mk = 'mcpfail:' + ip;
+      const mf = parseInt(await env.ARGUS.get(mk) || '0', 10);
+      const J = (b, st) => new Response(JSON.stringify(b), { status: st, headers: { 'content-type': 'application/json' } });
+      if (mf >= MAX_FAILS) return J(rpcErr(null, -32000, 'For mange forsøk med feil nøkkel. Vent 15 minutter.'), 429);
+      const key = SECRET(env, 'mcp_key');
+      if (!key || key.length < 24 || p.length !== 2 || !same(key, p[1])) { await env.ARGUS.put(mk, String(mf + 1), { expirationTtl: FAIL_WINDOW }); return J({ error: 'Ukjent adresse' }, 404); }
+      try { return await mcp(req, env); } catch (e) { return J(rpcErr(null, -32603, 'Noe gikk galt'), 500); }
+    }
     const ip = req.headers.get('CF-Connecting-IP') || 'ukjent', failKey = 'fail:' + ip;
     const fails = parseInt(await env.ARGUS.get(failKey) || '0', 10);
     if (fails >= MAX_FAILS) return json(req, { error: 'For mange forsøk. Vent 15 minutter.' }, 429);
@@ -425,6 +531,25 @@ export default {
           cursor = l.list_complete ? null : l.cursor;
         } while (cursor && items.length < 1000);
         return json(req, { items });
+      }
+
+      // Kladder fra Claude Code (tolket loggbok): PUT /draft/:id, GET /drafts, GET /draft/:id, DELETE /draft/:id
+      // Kladden: { app:'oseberg-inspeksjon', version:1, group?, inspections:[ins], photos:[{id,w,h,data}] } – samme format som sikkerhetskopien.
+      // Lista ligger i metadata, så GET /drafts koster ett list-kall og ingen lesinger.
+      if (req.method === 'GET' && p[0] === 'drafts' && !p[1]) return json(req, { items: await listDrafts(env) });
+      if (p[0] === 'draft' && p[1] && /^[\w-]{3,64}$/.test(p[1]) && !p[2]) {
+        const dk = `draft:${p[1]}`;
+        if (req.method === 'GET') {
+          const v = await env.ARGUS.get(dk);
+          if (!v) return json(req, { error: 'Finnes ikke' }, 404);
+          return new Response(v, { headers: { ...cors(req), 'content-type': 'application/json' } });
+        }
+        if (req.method === 'DELETE') { await env.ARGUS.delete(dk); await bump(env); return json(req, { ok: true }); }
+        if (req.method === 'PUT') {
+          if (parseInt(req.headers.get('content-length') || '0', 10) > MAX_DRAFT) return json(req, { error: 'Kladden er for stor' }, 413);
+          const r = await saveDraft(env, p[1], await req.text(), user.name);
+          return json(req, r.error ? { error: r.error } : r, r.status || 200);
+        }
       }
 
       // GET /month/YYYY-MM
