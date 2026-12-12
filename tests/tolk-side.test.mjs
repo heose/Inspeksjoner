@@ -41,6 +41,9 @@ const ANSWER = { rows: [
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 900, height: 1400 } });
+// pdf.js fra cdnjs serveres fra den lokale npm-pakken (samme versjon)
+const PDFDIR = process.env.PDFJS_DIR || '/tmp/pdfjs/x/package/build';
+await page.route('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/*', r => r.fulfill({ path: path.join(PDFDIR, path.basename(new URL(r.request().url()).pathname)), contentType: 'application/javascript' }));
 const errs = []; page.on('pageerror', e => errs.push(String(e))); page.on('console', m => m.type() === 'error' && errs.push(m.text()));
 await page.exposeFunction('__mcp', async (body) => {
   const r = await worker.fetch(new Request('https://hub.test/mcp/' + KEY, { method: 'POST', headers: { 'content-type': 'application/json' }, body }), ENV);
@@ -57,8 +60,8 @@ await page.addInitScript(answer => {
   } };
   window.__sent = sent;
   const sample = async () => ({ text: JSON.stringify(answer) });
-  sample.json = async (p, o) => { window.__prompt = p; window.__images = (o.images || []).length; return answer; };
-  sample.limits = async () => ({ maxPromptBytes: 262144, images: { maxCount: 5, maxInputBytes: 2e7, mediaTypes: ['image/jpeg'] } });
+  sample.json = async (p, o) => { window.__prompt = p; window.__images = (o.images || []).length; window.__calls = (window.__calls || 0) + 1; return window.__ans || answer; };
+  sample.limits = async () => ({ maxPromptBytes: 262144, images: { maxCount: window.__max || 5, maxInputBytes: 2e7, mediaTypes: ['image/jpeg'] } });
   window.claude = { use: async name => name === 'mcp' ? mcp : name === 'sample' ? sample : null };
 }, ANSWER);
 await page.goto('file://' + path.join(root, 'tools/tolk-side.html'));
@@ -104,7 +107,7 @@ await page.waitForFunction(() => document.querySelectorAll('#dlist li').length =
 check('ventende kladder listes', true);
 if (shots) await page.screenshot({ path: path.join(shots, 'tolk-sendt.png'), fullPage: true });
 // Seks store bilder med støy (komprimeres dårlig): alle skal legges ved, og kallet skal være under 1 MiB
-await page.evaluate(() => { for (const b of [...document.querySelectorAll('.thumb button')]) b.click(); });
+await page.evaluate(() => { while (document.querySelector('.thumb button')) document.querySelector('.thumb button').click(); });
 const noisy = await page.evaluate(() => Array.from({ length: 6 }, (_, k) => { const c = document.createElement('canvas'); c.width = 2400; c.height = 1800; const g = c.getContext('2d'); const d = g.createImageData(2400, 1800); for (let i = 0; i < d.data.length; i++) d.data[i] = (Math.random() * 255) | 0; g.putImageData(d, 0, 0); g.fillStyle = '#000'; g.font = '80px serif'; g.fillText('Side ' + (k + 1), 100, 200); return c.toDataURL('image/jpeg', 0.95).split(',')[1]; }));
 await page.setInputFiles('#file', noisy.map((b, i) => ({ name: `side${i}.jpg`, mimeType: 'image/jpeg', buffer: Buffer.from(b, 'base64') })));
 await page.waitForFunction(() => document.querySelectorAll('.thumb').length === 6, null, { timeout: 60000 });
@@ -120,6 +123,24 @@ check('alle seks bildene lagt ved', big.photos.length === 6 && big.inspections[0
 check('kallet med seks bilder under 1 MiB', sizes[sizes.length - 1] < 1024 * 1024, sizes[sizes.length - 1]);
 check('bildene er minst 600 px', big.photos.every(p => Math.max(p.w, p.h) >= 600), big.photos.map(p => p.w).join());
 check('notatet sier 6 bilder', /6 bilder vedlagt/.test(big.inspections[0].note), big.inspections[0].note);
+// PDF med tre sider, Claude tar to bilder per kall: to omganger, radene slås sammen
+{
+  const pp = await browser.newPage();
+  await pp.setContent('<style>@page{size:A4}div{page-break-after:always;font:40px serif;padding:80px}</style><div>Side 1: 05.12 7,0 ok</div><div>Side 2: 06.12 7,1 ok</div><div>Side 3: 07.12 7,2 ok</div>');
+  const pdf = await pp.pdf({ format: 'A4' }); await pp.close();
+  await page.evaluate(() => { while (document.querySelector('.thumb button')) document.querySelector('.thumb button').click(); window.__max = 2; window.__calls = 0;
+    window.__ans = { rows: [{ date: '2026-12-05', by: 'OH', answers: { 'spr.over': '7.0' } }], kommentar: 'Del.' }; });
+  await page.setInputFiles('#file', { name: 'loggbok.pdf', mimeType: 'application/pdf', buffer: pdf });
+  await page.waitForFunction(() => document.querySelectorAll('.thumb').length === 3, null, { timeout: 60000 }).catch(() => {});
+  const dark = await page.evaluate(async () => { const im = document.querySelector('.thumb img'); await im.decode(); const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; const g = c.getContext('2d'); g.drawImage(im, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 100) n++; return { n, w: c.width, h: c.height }; });
+  check('PDF-siden er tegnet med tekst', dark.n > 500 && Math.max(dark.w, dark.h) === 1400, JSON.stringify(dark));
+  check('PDF blir tre sidebilder', (await page.locator('.thumb').count()) === 3, await page.locator('#gost').innerText());
+  await page.click('#go');
+  await page.waitForFunction(() => /rader funnet|feilet/.test(document.getElementById('gost').textContent), null, { timeout: 60000 });
+  check('tolket i to omganger', (await page.evaluate(() => window.__calls)) === 2);
+  check('radene fra begge omgangene vises', (await page.locator('.card').count()) === 2);
+  if (shots) await page.screenshot({ path: path.join(shots, 'tolk-pdf.png') });
+}
 check('ingen JS-feil', !errs.filter(e => !/fonts\.googleapis|ERR_|Failed to load/.test(e)).length, errs.join('\n'));
 await browser.close();
 fs.rmSync(tmp, { recursive: true, force: true });
