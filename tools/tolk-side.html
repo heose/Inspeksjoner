@@ -351,11 +351,32 @@ function drawRows() {
 }
 
 // ---------- Sending ----------
+// Alle bildene skal med i kladden, men hele kallet må være under 1 MiB. Budsjettet deles likt,
+// og hvert bilde skaleres og komprimeres trinnvis til det passer (tekst er lesbar ned til ca. 900 px).
+async function encode(m, max, q) {
+  const im = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = m.url; });
+  const s = Math.min(1, max / Math.max(m.w, m.h));
+  const c = document.createElement('canvas'); c.width = Math.round(m.w * s); c.height = Math.round(m.h * s);
+  c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+  const b = await new Promise(r => c.toBlob(r, 'image/jpeg', q));
+  return { w: c.width, h: c.height, data: await b64(b) };
+}
+async function packPhotos(list) {
+  const out = [], per = Math.floor(MAX_IMG_B64 / Math.max(1, list.length));
+  const steps = [[1400, .78], [1400, .65], [1200, .65], [1200, .55], [1000, .55], [900, .5], [800, .45], [700, .4], [600, .35]];
+  for (const m of list) {
+    let e = m.data.length <= per ? { w: m.w, h: m.h, data: m.data } : null;
+    for (const [max, q] of steps) { if (e) break; const t = await encode(m, max, q); if (t.data.length <= per) e = t; }
+    if (!e) e = await encode(m, 500, .3);
+    out.push({ id: m.id, ...e });
+  }
+  return out;
+}
 $('send').addEventListener('click', async () => {
   const tpl = TPL[$('tpl').value]; if (!tpl) return;
   $('send').disabled = true;
-  let total = 0; const photos = [];
-  for (const m of imgs) { if (total + m.data.length > MAX_IMG_B64) break; total += m.data.length; photos.push({ id: m.id, w: m.w, h: m.h, data: m.data }); }
+  $('sendst').textContent = 'Pakker bildene …';
+  const photos = await packPhotos(imgs.slice(0, 10));
   const group = 'tk' + Date.now().toString(36);
   let ok = 0, bad = 0;
   for (const r of rows) {
@@ -370,7 +391,7 @@ $('send').addEventListener('click', async () => {
       answers[k] = empty ? { note: a.note } : { value: v, ...(a.note ? { note: a.note } : {}) };
     }
     const id = Date.now().toString(36) + Math.random().toString(16).slice(2, 10);
-    const note = 'Tolket fra bilde av Claude' + (photos.length ? ', bilde vedlagt.' : '.') + (photos.length < imgs.length ? ` ${imgs.length - photos.length} bilde(r) var for store til å legges ved.` : '');
+    const note = 'Tolket fra bilde av Claude' + (photos.length ? `, ${photos.length === 1 ? 'bilde' : photos.length + ' bilder'} vedlagt.` : '.') + (photos.length < imgs.length ? ` Bare de ${photos.length} første bildene er lagt ved (Hub tar maks 10).` : '');
     const ins = { id, templateId: tpl.id, site: tpl.site || '', date: r.date, by: r.by, status: 'draft', answers, repeats: repeatsFrom(tpl, r.answers), note, photos: photos.map(p => p.id), createdAt: Date.now(), updatedAt: Date.now(), source: 'claude-side' };
     try {
       await hub('send_kladd', { id, kladd: { app: 'oseberg-inspeksjon', version: 1, group, inspections: [ins], photos } });
