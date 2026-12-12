@@ -138,9 +138,14 @@ async function boot() {
   sample = await claude.use('sample');
   if (!mcp) { status([h('span', {}, 'Connectorer er ikke tilgjengelige i denne visningen. Åpne siden i claude.ai.')]); return; }
   if (!sample) { status([h('span', {}, 'Claude kan ikke tolke bilder i denne visningen. Åpne siden i claude.ai.')]); }
-  await loadContent();
+  // Første gang må tilgangen til connectoren godkjennes fra et trykk, ellers kan ikke claude.ai spørre.
+  if (store.get('ok')) await loadContent(); else connectBtn();
+}
+function connectBtn(msg) {
+  status([msg ? h('span', {}, msg + ' ') : '', h('button', { class: 'pri', onclick: loadContent, style: 'min-height:40px;padding:6px 14px;font-size:15px' }, 'Koble til Hub'), msg ? '' : h('span', {}, ' Første gang spør claude.ai om siden får bruke connectoren «' + SERVER + '». Velg Tillat.')]);
 }
 async function loadContent() {
+  status([h('span', {}, 'Kobler til Hub …')]);
   try {
     const p = await hub('hent_innhold', {}, { cache: { staleTime: 10 * 60e3, gcTime: 24 * 3600e3 } });
     C = new Function(p.src)();
@@ -153,8 +158,9 @@ async function loadContent() {
     const last = store.get('tpl'); if (last && TPL[last]) sel.value = last;
     const n = Object.values(bySite).flat().length;
     status([h('b', {}, 'Koblet til Hub'), ` · ${n} sjekklister · innhold fra ${p.at ? new Date(p.at).toLocaleDateString('no-NO') : 'ukjent dato'} `, h('button', { onclick: () => hub('hent_innhold', {}, { cache: { refresh: true, staleTime: 0, gcTime: 24 * 3600e3 } }).then(loadContent).catch(e => status([h('span', {}, mcpMsg(e))])), style: 'min-height:32px;padding:2px 10px;font-size:14px;margin-left:6px' }, 'Hent på nytt')]);
-    tplInfo(); ready();
+    tplInfo(); ready(); store.set('ok', '1');
   } catch (e) {
+    if (e && ['upstream_error', 'approval_required', 'not_in_manifest'].includes(e.code)) { store.set('ok', ''); return connectBtn('Siden har ikke fått tilgang til Hub ennå. Trykk knappen og velg Tillat.'); }
     status([h('span', {}, e && e.code ? mcpMsg(e) : 'Klarte ikke å lese innholdsfila: ' + (e && e.message || e)), ' ', h('button', { onclick: loadContent, style: 'min-height:32px;padding:2px 10px;font-size:14px' }, 'Prøv igjen')]);
   }
 }

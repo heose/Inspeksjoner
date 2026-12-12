@@ -62,6 +62,7 @@ await page.addInitScript(answer => {
   window.claude = { use: async name => name === 'mcp' ? mcp : name === 'sample' ? sample : null };
 }, ANSWER);
 await page.goto('file://' + path.join(root, 'tools/tolk-side.html'));
+await page.getByRole('button', { name: 'Koble til Hub' }).click();
 await page.waitForFunction(() => !document.getElementById('tpl').disabled);
 check('sjekklister lastet', (await page.locator('#tpl option').count()) >= 4);
 check('avvik-malen er skjult', !(await page.locator('#tpl option[value=avvik]').count()));
