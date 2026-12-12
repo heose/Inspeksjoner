@@ -358,6 +358,9 @@ export default {
     if (p[0] === 'melding' && p[1] === 'config' && !p[2] && req.method === 'GET') { try { return await meldingConfig(req, env, url); } catch (e) { return json(req, { error: 'Noe gikk galt' }, 500); } }
     if (p[0] === 'melding' && !p[1]) { try { return await melding(req, env); } catch (e) { return json(req, { error: 'Noe gikk galt. Prøv igjen, eller ring.' }, 500); } }
 
+    // OAuth-oppslag fra Claude-connectoren: Hub har ingen innlogging. Rent 404 uten å telle som feil kode,
+    // ellers tror claude.ai at connectoren krever innlogging (401) og sperrer etter 10 forsøk.
+    if (p[0] === '.well-known') return new Response(JSON.stringify({ error: 'Finnes ikke' }), { status: 404, headers: { 'content-type': 'application/json' } });
     const ip = req.headers.get('CF-Connecting-IP') || 'ukjent', failKey = 'fail:' + ip;
     const fails = parseInt(await env.ARGUS.get(failKey) || '0', 10);
     if (fails >= MAX_FAILS) return json(req, { error: 'For mange forsøk. Vent 15 minutter.' }, 429);
