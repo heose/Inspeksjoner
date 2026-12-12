@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tolk til Argus</title>
+<meta name="claude:search" content="Verktøy som leser bilder av håndskrevne loggbøker, skjema og målere og gjør dem om til utfylte sjekklister. Du velger sjekkliste, laster opp bilder, Claude foreslår verdier per punkt, du retter og sender kladdene videre. Mørkeblå arbeidsflate med kort per dato.">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700;800&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* Tolk til Argus: bilder av loggbok/skjema -> kladder i Argus Hub via connectoren «Argus Hub». */
+:root{color-scheme:dark;--bg:#0b1433;--card:#131f4a;--card2:#1a2858;--ink:#eef1fb;--mut:#a9b3d6;--line:#2c3b74;--acc:#f7e463;--ok:#4fc1c6;--bad:#e8452c;--blue:#3b4fd8}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+main{max-width:980px;margin:0 auto;padding:28px max(4vw,16px) 80px}
+h1{font:800 clamp(30px,6vw,44px)/1.05 "Red Hat Display",system-ui,sans-serif;margin:0 0 6px}
+h2{font:700 21px/1.2 "Red Hat Display",system-ui,sans-serif;margin:0 0 12px}
+p{margin:0 0 10px;max-width:68ch}
+.mut{color:var(--mut)}
+.st{font-size:15px;color:var(--mut);margin-bottom:22px}
+.st b{color:var(--ink)}
+section{background:var(--card);border-radius:14px;padding:18px;margin:0 0 16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
+label{display:block;font-size:14px;color:var(--mut);margin-bottom:4px}
+input,select,textarea{width:100%;font:16px "Red Hat Text",system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;min-height:44px}
+textarea{min-height:70px;resize:vertical}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button{font:700 16px "Red Hat Text",system-ui,sans-serif;min-height:44px;padding:10px 18px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--ink);cursor:pointer}
+button.pri{background:var(--acc);color:#0b1433;border-color:var(--acc)}
+button:disabled{opacity:.45;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px}
+.drop{border:2px dashed var(--line);border-radius:12px;padding:22px;text-align:center;cursor:pointer}
+.drop.on{border-color:var(--acc)}
+.thumbs{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.thumb{position:relative;width:110px;height:110px;border-radius:10px;overflow:hidden;background:var(--bg)}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb button{position:absolute;top:4px;right:4px;min-height:32px;padding:2px 10px;font-size:14px;background:rgba(11,20,51,.85)}
+.msg{padding:10px 14px;border-radius:10px;background:var(--card2);margin-top:12px}
+.msg.bad{background:rgba(232,69,44,.18);border:1px solid var(--bad)}
+.msg.ok{background:rgba(79,193,198,.15);border:1px solid var(--ok)}
+.card{border:1px solid var(--line);border-radius:12px;padding:14px;margin-top:14px;background:var(--card2)}
+.card.done{border-color:var(--ok)}
+.card.skip{opacity:.55}
+.head{display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,1fr) auto;gap:10px;align-items:end}
+.head .chk{display:flex;align-items:center;gap:8px;min-height:44px}
+.head .chk input{width:24px;min-height:24px}
+.flag{font-size:14px;font-weight:700;padding:3px 9px;border-radius:99px;background:var(--bad);color:#fff;white-space:nowrap}
+.flag.ok{background:var(--ok);color:#0b1433}
+.items{display:grid;gap:8px;margin-top:12px}
+.it{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+.it .lab{font-size:15px}
+.it .lab small{display:block;color:var(--mut);font-size:13px}
+.it.warn .lab{color:var(--acc)}
+.it .w{grid-column:1/-1;font-size:14px;color:var(--acc)}
+.unc{outline:2px solid var(--acc)}
+.list{font-size:15px;margin:0;padding-left:18px}
+details summary{cursor:pointer;color:var(--mut);min-height:44px;display:flex;align-items:center}
+@media(max-width:640px){.head{grid-template-columns:auto minmax(0,1fr)}.head>:nth-child(3),.head>:nth-child(4){grid-column:1/-1}.it{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.it .lab{grid-column:1/-1}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Tolk til Argus</h1>
+<div class="st" id="status">Kobler til Argus Hub …</div>
+
+<section>
+  <h2>1. Sjekkliste</h2>
+  <div class="grid">
+    <div><label for="tpl">Sjekkliste</label><select id="tpl" disabled><option>Henter sjekklister …</option></select></div>
+    <div><label for="by">Utført av (hvis det ikke står i bildet)</label><input id="by" autocomplete="name"></div>
+    <div><label for="date">Dato (hvis det ikke står i bildet)</label><input id="date" type="date"></div>
+  </div>
+  <p class="mut" id="tplinfo" style="margin-top:10px"></p>
+</section>
+
+<section>
+  <h2>2. Bilder</h2>
+  <div class="drop" id="drop" tabindex="0" role="button" aria-label="Velg bilder">Trykk for å ta eller velge bilder av loggbok, skjema eller måler<br><span class="mut">JPEG, PNG eller WebP. Flere sider går fint.</span></div>
+  <input id="file" type="file" accept="image/*" multiple hidden>
+  <div class="thumbs" id="thumbs"></div>
+  <div><label for="hint" style="margin-top:12px">Tips til tolkningen (valgfritt)</label><textarea id="hint" placeholder="F.eks. «Øverste rad er fra januar 2026. OH = Ola Hansen.»"></textarea></div>
+  <div class="row"><button class="pri" id="go" disabled>Tolk bildene</button><button id="stop" hidden>Stopp</button><span class="mut" id="gost"></span></div>
+</section>
+
+<section id="res" hidden>
+  <h2>3. Kontroller og send</h2>
+  <p class="mut">Hver dato blir én kladd som hentes under «Kladder fra Hub» i Argus. Gule felt var Claude usikker på. Rett det som er feil før du sender.</p>
+  <div id="comment"></div>
+  <div id="rows"></div>
+  <div class="row"><button class="pri" id="send" disabled>Send kladder</button><span class="mut" id="sendst"></span></div>
+</section>
+
+<section>
+  <details id="drafts"><summary>Kladder som venter i Hub</summary><div id="dlist" class="mut">Åpne for å hente lista.</div></details>
+</section>
+<p class="mut" style="font-size:14px">Tolkningen bruker Claude-abonnementet ditt. Kladdene sendes gjennom connectoren «Argus Hub»; koden til Hub ligger aldri i denne siden.</p>
+</main>
+
+<script>
+{
+const SERVER = 'Argus Hub';
+const TYPES = { ok: ['Ok', 'Ikke OK', 'N/A'], okm: ['Ok', 'Ikke OK', 'Merknad', 'N/A'], yn: ['Ja', 'Nei', 'N/A'] };
+const FILLABLE = ['ok', 'okm', 'yn', 'choice', 'multi', 'number', 'date', 'text'];
+const MAX_IMG_B64 = 850 * 1024;   // hele kallet til Hub må holde seg under 1 MiB
+const $ = id => document.getElementById(id);
+const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (v != null && v !== false) e.setAttribute(k, v === true ? '' : v); } for (const c of kids.flat()) if (c != null) e.append(c); return e; };
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const numOf = v => { if (v == null || v === '') return null; const n = Number(String(v).replace(/[\s ]/g, '').replace(',', '.')); return Number.isFinite(n) ? n : null; };
+const fmt = s => (s || '').split('-').reverse().join('.');
+const store = { get(k) { try { return localStorage.getItem('tolk:' + k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem('tolk:' + k, v); } catch (e) {} } };
+
+let mcp = null, sample = null, C = null, TPL = {}, imgs = [], rows = [], ctl = null, done = new Set();
+
+const status = (html) => { $('status').replaceChildren(...html); };
+const mcpMsg = e => ({
+  server_not_connected: `Connectoren «${SERVER}» er ikke koblet til. Legg den til i claude.ai under Innstillinger → Connectors.`,
+  needs_reauth: `Connectoren «${SERVER}» må kobles til på nytt i claude.ai under Innstillinger → Connectors.`,
+  not_in_manifest: `Siden har ikke lov til å bruke «${SERVER}». Slå den på for siden og last inn på nytt.`,
+  approval_required: 'Kallet trenger godkjenning. Trykk på knappen igjen og godkjenn.',
+  server_unavailable: 'Hub svarer ikke akkurat nå. Prøv igjen om litt.',
+  response_too_large: 'Svaret fra Hub var for stort for siden.',
+  blocked_by_policy: 'Verktøyet er ikke tilgjengelig her.',
+  held_export: e.message || 'Connectorer kan ikke brukes i denne visningen.',
+  tool_error: 'Hub sa nei: ' + (((e.result || {}).structuredContent || {}).error || e.message || ''),
+}[e && e.code] || 'Noe gikk galt mot Hub' + (e && e.code ? ` (${e.code})` : '') + '.');
+
+async function hub(tool, input, opts) {
+  if (!mcp) throw { code: 'not_granted' };
+  const r = await mcp.callTool(SERVER, tool, input || {}, opts);
+  return r.payload;
+}
+
+// ---------- Oppstart ----------
+async function boot() {
+  $('by').value = store.get('by') || '';
+  $('date').value = today();
+  mcp = await claude.use('mcp');
+  sample = await claude.use('sample');
+  if (!mcp) { status([h('span', {}, 'Connectorer er ikke tilgjengelige i denne visningen. Åpne siden i claude.ai.')]); return; }
+  if (!sample) { status([h('span', {}, 'Claude kan ikke tolke bilder i denne visningen. Åpne siden i claude.ai.')]); }
+  await loadContent();
+}
+async function loadContent() {
+  try {
+    const p = await hub('hent_innhold', {}, { cache: { staleTime: 10 * 60e3, gcTime: 24 * 3600e3 } });
+    C = new Function(p.src)();
+    TPL = Object.fromEntries(C.TEMPLATES.map(t => [t.id, t]));
+    const sel = $('tpl'); sel.replaceChildren(h('option', { value: '' }, 'Velg sjekkliste …'));
+    const bySite = {};
+    for (const t of C.TEMPLATES) if (!t.hidden && t.sections.some(s => s.items.some(i => FILLABLE.includes(i.type)))) (bySite[t.site || 'Annet'] ||= []).push(t);
+    for (const site of Object.keys(bySite).sort()) sel.append(h('optgroup', { label: site }, bySite[site].map(t => h('option', { value: t.id }, t.name))));
+    sel.disabled = false;
+    const last = store.get('tpl'); if (last && TPL[last]) sel.value = last;
+    const n = Object.values(bySite).flat().length;
+    status([h('b', {}, 'Koblet til Hub'), ` · ${n} sjekklister · innhold fra ${p.at ? new Date(p.at).toLocaleDateString('no-NO') : 'ukjent dato'} `, h('button', { onclick: () => hub('hent_innhold', {}, { cache: { refresh: true, staleTime: 0, gcTime: 24 * 3600e3 } }).then(loadContent).catch(e => status([h('span', {}, mcpMsg(e))])), style: 'min-height:32px;padding:2px 10px;font-size:14px;margin-left:6px' }, 'Hent på nytt')]);
+    tplInfo(); ready();
+  } catch (e) {
+    status([h('span', {}, e && e.code ? mcpMsg(e) : 'Klarte ikke å lese innholdsfila: ' + (e && e.message || e)), ' ', h('button', { onclick: loadContent, style: 'min-height:32px;padding:2px 10px;font-size:14px' }, 'Prøv igjen')]);
+  }
+}
+
+// ---------- Sjekkliste ----------
+const prefixOf = (sec, i) => sec.repeat ? sec.id + '#' + i : sec.id;
+function itemsOf(tpl, repeats = {}) {
+  const out = [];
+  for (const sec of tpl.sections) {
+    const n = sec.repeat ? (repeats[sec.id] ?? sec.defaultCount ?? 1) : 1;
+    for (let i = 0; i < n; i++) for (const it of sec.items) if (FILLABLE.includes(it.type)) out.push({ key: prefixOf(sec, i) + '.' + it.id, it, sec, ix: i });
+  }
+  return out;
+}
+const optsOf = it => it.options || TYPES[it.type];
+function tplInfo() {
+  const t = TPL[$('tpl').value];
+  $('tplinfo').textContent = t ? `${t.site || ''} · ${itemsOf(t).length} punkter kan fylles ut${t.sections.some(s => s.repeat) ? ' · har gjentatte seksjoner' : ''}` : '';
+}
+$('tpl').addEventListener('change', () => { store.set('tpl', $('tpl').value); tplInfo(); ready(); });
+$('by').addEventListener('change', () => store.set('by', $('by').value.trim()));
+
+// ---------- Bilder ----------
+function toJpeg(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), im = new Image();
+    im.onload = () => {
+      const max = 1400, s = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+      const c = document.createElement('canvas'); c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      c.toBlob(b => b ? res({ blob: b, w: c.width, h: c.height, url: URL.createObjectURL(b) }) : rej(new Error('Kunne ikke lage JPEG')), 'image/jpeg', 0.78);
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Kunne ikke lese bildet (HEIC? Velg «Mest kompatibel» i kamerainnstillingene eller ta skjermbilde).')); };
+    im.src = url;
+  });
+}
+const b64 = blob => new Promise(r => { const f = new FileReader(); f.onload = () => r(String(f.result).split(',')[1]); f.readAsDataURL(blob); });
+async function addFiles(list) {
+  for (const f of list) {
+    try { const j = await toJpeg(f); j.data = await b64(j.blob); j.id = 'tk' + Date.now().toString(36) + Math.random().toString(16).slice(2, 8); imgs.push(j); }
+    catch (e) { $('gost').textContent = e.message; }
+  }
+  drawThumbs(); ready();
+}
+function drawThumbs() {
+  $('thumbs').replaceChildren(...imgs.map((m, i) => h('div', { class: 'thumb' }, h('img', { src: m.url, alt: 'Bilde ' + (i + 1) }), h('button', { 'aria-label': 'Fjern bilde ' + (i + 1), onclick: () => { URL.revokeObjectURL(m.url); imgs.splice(i, 1); drawThumbs(); ready(); } }, '×'))));
+}
+$('drop').addEventListener('click', () => $('file').click());
+$('drop').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('file').click(); } });
+$('file').addEventListener('change', e => { addFiles([...e.target.files]); e.target.value = ''; });
+$('drop').addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('on'); });
+$('drop').addEventListener('dragleave', () => $('drop').classList.remove('on'));
+$('drop').addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('on'); addFiles([...e.dataTransfer.files].filter(f => f.type.startsWith('image/'))); });
+const ready = () => { $('go').disabled = !(sample && TPL[$('tpl').value] && imgs.length && !ctl); };
+
+// ---------- Tolkning ----------
+function prompt(tpl) {
+  const lines = itemsOf(tpl).map(({ key, it, sec }) => {
+    const o = optsOf(it);
+    return `${key} | ${it.type} | ${sec.title ? sec.title + ': ' : ''}${it.label}${it.unit ? ' (' + it.unit + ')' : ''}${o ? ' | valg: ' + o.join(' / ') : ''}${it.min != null || it.max != null ? ` | krav ${it.min ?? ''}–${it.max ?? ''}` : ''}`;
+  });
+  const rep = tpl.sections.filter(s => s.repeat).map(s => `${s.id}#0, ${s.id}#1 … (standard ${s.defaultCount || 1} stk)`);
+  return `Du tolker bilder av en håndskrevet loggbok, et papirskjema eller målere, og fyller ut sjekklista «${tpl.name}»${tpl.site ? ' på ' + tpl.site : ''} i inspeksjonsappen Argus.
+
+Punktene i sjekklista (nøkkel | type | tekst | gyldige valg | krav):
+${lines.join('\n')}
+${rep.length ? '\nGjentatte seksjoner, nummerert fra 0: ' + rep.join('; ') + '. Bruk flere numre hvis bildet viser flere.\n' : ''}
+Regler:
+- Hver dato (rad i loggboka, eller ett utfylt skjema) blir én rad i svaret. Er det bare ett skjema uten dato, bruk ${$('date').value || today()}.
+- Mangler årstallet, anta ${new Date().getFullYear()} eller året før hvis datoen da ville vært i framtiden. Dagens dato er ${today()}.
+- Bruk bare nøklene over. Svar på valgpunkter må være nøyaktig ett av de gyldige valgene (en hake eller «ok» betyr «Ok»). Flervalg (multi) er en liste.
+- Tall skrives med punktum som desimaltegn, uten enhet.
+- Et punkt du ikke kan lese, utelater du. Legg nøkkelen i «usikker» hvis du gjetter.
+- Står det en anmerkning ved et punkt, legg den i «note».
+- «by» er navnet eller initialene som står på raden, ellers tom.
+${$('hint').value.trim() ? '\nTips fra brukeren: ' + $('hint').value.trim() + '\n' : ''}
+Svar med bare JSON i denne formen:
+{"rows":[{"date":"ÅÅÅÅ-MM-DD","by":"","answers":{"nøkkel":"verdi","nøkkel2":{"value":"Ok","note":"anmerkning"}},"usikker":["nøkkel"]}],"kommentar":"én kort setning om hva du så og hva som var vanskelig"}`;
+}
+$('go').addEventListener('click', async () => {
+  const tpl = TPL[$('tpl').value]; if (!tpl || !imgs.length) return;
+  ctl = new AbortController(); ready(); $('stop').hidden = false; $('gost').textContent = 'Tolker … (kan ta opptil et minutt)';
+  try {
+    const lim = await sample.limits().catch(() => null);
+    const max = lim && lim.images ? lim.images.maxCount : 0;
+    if (!max) throw { code: 'images_unavailable' };
+    if (imgs.length > max) $('gost').textContent = `Bare de ${max} første bildene sendes til tolkning.`;
+    const res = await sample.json(prompt(tpl), { images: imgs.slice(0, max).map(m => m.blob), signal: ctl.signal, modelTier: 'complex' });
+    if (!res || !Array.isArray(res.rows) || !res.rows.length) throw { code: 'empty', message: 'Fant ingen rader i bildene.' };
+    rows = res.rows.map(r => normRow(tpl, r));
+    await markDone(tpl);
+    $('comment').replaceChildren(res.kommentar ? h('div', { class: 'msg' }, String(res.kommentar)) : '');
+    $('gost').textContent = `${rows.length} ${rows.length === 1 ? 'rad' : 'rader'} funnet.`;
+    drawRows(); $('res').hidden = false; $('res').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) {
+    $('gost').textContent = {
+      cancelled: 'Stoppet.', not_granted: 'Du må tillate at siden bruker Claude.', images_unavailable: 'Denne visningen kan ikke sende bilder til Claude.',
+      rate_limited: 'Grensen for Claude er nådd. Prøv igjen senere.', image_rejected: 'Et av bildene ble avvist. Prøv et annet bilde.',
+      invalid_json: 'Svaret kunne ikke leses. Trykk «Tolk bildene» igjen.', refused: 'Claude ville ikke tolke dette.', empty: e.message,
+    }[e && e.code] || 'Tolkningen feilet' + (e && e.code ? ` (${e.code})` : '') + '. Prøv igjen.';
+  } finally { ctl = null; $('stop').hidden = true; ready(); }
+});
+$('stop').addEventListener('click', () => ctl && ctl.abort());
+
+function normRow(tpl, r) {
+  const known = new Map(itemsOf(tpl, repeatsFrom(tpl, r.answers)).map(x => [x.key, x]));
+  const answers = {};
+  for (const [k, raw] of Object.entries(r.answers || {})) {
+    if (!known.has(k)) continue;
+    const a = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { value: raw };
+    const v = Array.isArray(a.value) ? a.value.map(String) : a.value == null ? '' : String(a.value);
+    answers[k] = { value: v, note: a.note ? String(a.note) : '' };
+  }
+  const by = String(r.by || '').trim() || $('by').value.trim();
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') ? r.date : ($('date').value || today());
+  return { date, by, answers, unsure: new Set(Array.isArray(r.usikker) ? r.usikker.map(String) : []), send: true, sent: null, err: '' };
+}
+function repeatsFrom(tpl, answers) {
+  const rep = {};
+  for (const k of Object.keys(answers || {})) { const m = k.match(/^([^#.]+)#(\d+)\./); if (m && tpl.sections.some(s => s.id === m[1] && s.repeat)) rep[m[1]] = Math.max(rep[m[1]] || 0, +m[2] + 1); }
+  for (const s of tpl.sections) if (s.repeat) rep[s.id] = Math.max(rep[s.id] || 0, s.defaultCount || 1);
+  return rep;
+}
+async function markDone(tpl) {
+  done = new Set();
+  const months = [...new Set(rows.map(r => r.date.slice(0, 7)))];
+  for (const ym of months) { try { const p = await hub('hent_maned', { ym }); for (const x of p.rows || []) if (x.tpl === tpl.id) done.add(x.date); } catch (e) {} }
+  try { const p = await hub('list_kladder', {}); for (const x of p.items || []) if (x.templateId === tpl.id) done.add(x.date); } catch (e) {}
+  for (const r of rows) if (done.has(r.date)) r.send = false;
+}
+
+// Advarsler per punkt: ugyldig valg, ikke tall, utenfor krav, stort hopp fra forrige verdi
+function warnsOf(tpl, row, ri) {
+  const w = {};
+  const prev = {};
+  for (const hh of (tpl.history || []).slice().sort((a, b) => a.d.localeCompare(b.d))) if (hh.d < row.date) for (const [k, v] of Object.entries(hh.v || {})) if (numOf(v) != null) prev[k] = { v: numOf(v), d: hh.d };
+  rows.slice(0, ri).filter(r => r.send && r.date < row.date).forEach(r => { for (const [k, a] of Object.entries(r.answers)) if (numOf(a.value) != null) prev[k] = { v: numOf(a.value), d: r.date }; });
+  for (const { key, it } of itemsOf(tpl, repeatsFrom(tpl, row.answers))) {
+    const a = row.answers[key]; if (!a || a.value === '' || (Array.isArray(a.value) && !a.value.length)) continue;
+    const o = optsOf(it);
+    if (['ok', 'okm', 'yn', 'choice'].includes(it.type) && !o.includes(a.value)) w[key] = `«${a.value}» er ikke et gyldig valg`;
+    else if (it.type === 'number') {
+      const n = numOf(a.value);
+      if (n == null) w[key] = 'Ikke et tall';
+      else if ((it.min != null && n < it.min) || (it.max != null && n > it.max)) w[key] = `Utenfor kravet (${it.min ?? ''}–${it.max ?? ''}), blir avvik`;
+      else if (it.dev != null && prev[key] && Math.abs(n - prev[key].v) > it.dev) w[key] = `${n - prev[key].v > 0 ? '+' : ''}${+(n - prev[key].v).toFixed(3)} siden ${fmt(prev[key].d)}`;
+    } else if (it.type === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(a.value)) w[key] = 'Dato må være ÅÅÅÅ-MM-DD';
+  }
+  return w;
+}
+
+function field(it, key, a, onset) {
+  const v = a ? a.value : '';
+  if (['ok', 'okm', 'yn', 'choice'].includes(it.type)) {
+    const s = h('select', { 'aria-label': it.label, onchange: e => onset(e.target.value) }, h('option', { value: '' }, '–'), optsOf(it).map(o => h('option', { value: o }, o)));
+    if (v && !optsOf(it).includes(v)) s.append(h('option', { value: v }, v + ' (ugyldig)'));
+    s.value = v; return s;
+  }
+  if (it.type === 'multi') {
+    const s = h('select', { multiple: true, 'aria-label': it.label, onchange: e => onset([...e.target.selectedOptions].map(o => o.value)) }, optsOf(it).map(o => h('option', { value: o, selected: Array.isArray(v) && v.includes(o) }, o)));
+    return s;
+  }
+  return h('input', { type: it.type === 'date' ? 'date' : 'text', inputmode: it.type === 'number' ? 'decimal' : null, value: Array.isArray(v) ? v.join(', ') : v, 'aria-label': it.label, onchange: e => onset(e.target.value.trim()) });
+}
+function drawRows() {
+  const tpl = TPL[$('tpl').value]; if (!tpl) return;
+  $('rows').replaceChildren(...rows.map((r, ri) => {
+    const w = warnsOf(tpl, r, ri), nw = Object.keys(w).length;
+    const items = itemsOf(tpl, repeatsFrom(tpl, r.answers)).map(({ key, it, sec, ix }) => {
+      const a = r.answers[key];
+      const set = v => { r.answers[key] = { ...(r.answers[key] || { note: '' }), value: v }; r.unsure.delete(key); drawRows(); };
+      const f = field(it, key, a, set); if (r.unsure.has(key)) f.classList.add('unc');
+      const note = h('input', { type: 'text', placeholder: 'Merknad', value: a ? a.note : '', 'aria-label': 'Merknad til ' + it.label, onchange: e => { r.answers[key] = { ...(r.answers[key] || { value: '' }), note: e.target.value.trim() }; } });
+      return h('div', { class: 'it' + (w[key] ? ' warn' : '') }, h('div', { class: 'lab' }, it.label + (it.unit ? ` (${it.unit})` : ''), h('small', {}, (sec.title || '') + (sec.repeat ? ' ' + (ix + 1) : ''))), f, note, w[key] ? h('div', { class: 'w' }, w[key]) : null);
+    });
+    const filled = Object.values(r.answers).filter(a => a.value !== '' && !(Array.isArray(a.value) && !a.value.length)).length;
+    return h('div', { class: 'card' + (r.sent ? ' done' : '') + (!r.send && !r.sent ? ' skip' : '') },
+      h('div', { class: 'head' },
+        h('div', { class: 'chk' }, h('input', { type: 'checkbox', id: 'send' + ri, checked: r.send && !r.sent, disabled: !!r.sent, onchange: e => { r.send = e.target.checked; drawRows(); } }), h('label', { for: 'send' + ri, style: 'margin:0;color:var(--ink)' }, 'Send')),
+        h('div', {}, h('label', {}, 'Dato'), h('input', { type: 'date', value: r.date, onchange: e => { r.date = e.target.value; drawRows(); } })),
+        h('div', {}, h('label', {}, 'Utført av'), h('input', { type: 'text', value: r.by, onchange: e => { r.by = e.target.value.trim(); } })),
+        h('div', {}, r.sent ? h('span', { class: 'flag ok' }, 'Sendt') : done.has(r.date) ? h('span', { class: 'flag' }, 'Finnes fra før') : nw ? h('span', { class: 'flag' }, nw + ' å sjekke') : h('span', { class: 'mut', style: 'font-size:14px' }, filled + ' utfylt'))),
+      r.err ? h('div', { class: 'msg bad' }, r.err) : null,
+      h('details', { open: ri === 0 || nw > 0 }, h('summary', {}, 'Punkter'), h('div', { class: 'items' }, items)));
+  }));
+  const n = rows.filter(r => r.send && !r.sent).length;
+  $('send').disabled = !n; $('send').textContent = n ? `Send ${n} ${n === 1 ? 'kladd' : 'kladder'} til Hub` : 'Send kladder';
+}
+
+// ---------- Sending ----------
+$('send').addEventListener('click', async () => {
+  const tpl = TPL[$('tpl').value]; if (!tpl) return;
+  $('send').disabled = true;
+  let total = 0; const photos = [];
+  for (const m of imgs) { if (total + m.data.length > MAX_IMG_B64) break; total += m.data.length; photos.push({ id: m.id, w: m.w, h: m.h, data: m.data }); }
+  const group = 'tk' + Date.now().toString(36);
+  let ok = 0, bad = 0;
+  for (const r of rows) {
+    if (!r.send || r.sent) continue;
+    $('sendst').textContent = `Sender ${fmt(r.date)} …`;
+    const answers = {};
+    for (const [k, a] of Object.entries(r.answers)) {
+      const empty = a.value === '' || (Array.isArray(a.value) && !a.value.length);
+      if (empty && !a.note) continue;
+      const it = (itemsOf(tpl, repeatsFrom(tpl, r.answers)).find(x => x.key === k) || {}).it;
+      const v = it && it.type === 'number' && numOf(a.value) != null ? String(numOf(a.value)) : a.value;
+      answers[k] = empty ? { note: a.note } : { value: v, ...(a.note ? { note: a.note } : {}) };
+    }
+    const id = Date.now().toString(36) + Math.random().toString(16).slice(2, 10);
+    const note = 'Tolket fra bilde av Claude' + (photos.length ? ', bilde vedlagt.' : '.') + (photos.length < imgs.length ? ` ${imgs.length - photos.length} bilde(r) var for store til å legges ved.` : '');
+    const ins = { id, templateId: tpl.id, site: tpl.site || '', date: r.date, by: r.by, status: 'draft', answers, repeats: repeatsFrom(tpl, r.answers), note, photos: photos.map(p => p.id), createdAt: Date.now(), updatedAt: Date.now(), source: 'claude-side' };
+    try {
+      await hub('send_kladd', { id, kladd: { app: 'oseberg-inspeksjon', version: 1, group, inspections: [ins], photos } });
+      r.sent = id; r.err = ''; ok++;
+    } catch (e) { r.err = mcpMsg(e); bad++; if (e && ['server_not_connected', 'needs_reauth', 'not_in_manifest', 'approval_required', 'held_export'].includes(e.code)) break; }
+    drawRows();
+  }
+  $('sendst').textContent = bad ? `${ok} sendt, ${bad} feilet. Sjekk og send igjen.` : `${ok} ${ok === 1 ? 'kladd' : 'kladder'} sendt. Åpne Argus → Kladder fra Hub.`;
+  drawRows(); loadDrafts();
+});
+
+async function loadDrafts() {
+  if (!$('drafts').open) return;
+  try {
+    const p = await hub('list_kladder', {});
+    const it = (p.items || []);
+    $('dlist').replaceChildren(it.length ? h('ul', { class: 'list' }, it.map(x => h('li', {}, `${fmt(x.date)} · ${(TPL[x.templateId] || {}).name || x.templateId}${x.by ? ' · ' + x.by : ''}`))) : 'Ingen kladder venter.');
+  } catch (e) { $('dlist').textContent = mcpMsg(e); }
+}
+$('drafts').addEventListener('toggle', loadDrafts);
+
+boot();
+}
+</script>
+</body>
+</html>
