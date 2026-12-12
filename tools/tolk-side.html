@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tolk til Argus</title>
-<meta name="claude:search" content="Verktøy som leser bilder av håndskrevne loggbøker, skjema og målere og gjør dem om til utfylte sjekklister. Du velger sjekkliste, laster opp bilder, Claude foreslår verdier per punkt, du retter og sender kladdene videre. Mørkeblå arbeidsflate med kort per dato.">
+<meta name="claude:search" content="Verktøy som leser bilder og PDF-er av håndskrevne loggbøker, skjema og målere og gjør dem om til utfylte sjekklister. Du velger sjekkliste, laster opp bilder, Claude foreslår verdier per punkt, du retter og sender kladdene videre. Mørkeblå arbeidsflate med kort per dato.">
 <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700;800&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
 /* Tolk til Argus: bilder av loggbok/skjema -> kladder i Argus Hub via connectoren «Argus Hub». */
@@ -75,8 +75,8 @@ details summary{cursor:pointer;color:var(--mut);min-height:44px;display:flex;ali
 
 <section>
   <h2>2. Bilder</h2>
-  <div class="drop" id="drop" tabindex="0" role="button" aria-label="Velg bilder">Trykk for å ta eller velge bilder av loggbok, skjema eller måler<br><span class="mut">JPEG, PNG eller WebP. Flere sider går fint.</span></div>
-  <input id="file" type="file" accept="image/*" multiple hidden>
+  <div class="drop" id="drop" tabindex="0" role="button" aria-label="Velg bilder">Trykk for å ta eller velge bilder eller PDF av loggbok, skjema eller måler<br><span class="mut">JPEG, PNG, WebP eller PDF. Flere sider går fint (inntil 10).</span></div>
+  <input id="file" type="file" accept="image/*,application/pdf,.pdf" multiple hidden>
   <div class="thumbs" id="thumbs"></div>
   <div><label for="hint" style="margin-top:12px">Tips til tolkningen (valgfritt)</label><textarea id="hint" placeholder="F.eks. «Øverste rad er fra januar 2026. OH = Ola Hansen.»"></textarea></div>
   <div class="row"><button class="pri" id="go" disabled>Tolk bildene</button><button id="stop" hidden>Stopp</button><span class="mut" id="gost"></span></div>
@@ -198,12 +198,45 @@ function toJpeg(file) {
   });
 }
 const b64 = blob => new Promise(r => { const f = new FileReader(); f.onload = () => r(String(f.result).split(',')[1]); f.readAsDataURL(blob); });
+// PDF: hver side tegnes som et bilde med pdf.js (lastes først når en PDF velges). Arbeideren lastes som vanlig skript,
+// fordi siden ikke kan starte en Worker fra en annen adresse.
+const PDFJS = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+let pdfReady = null;
+const script = src => new Promise((res, rej) => { const e = document.createElement('script'); e.src = src; e.onload = res; e.onerror = () => rej(new Error('Kunne ikke laste PDF-leseren.')); document.head.append(e); });
+const loadPdf = () => pdfReady ||= (async () => {
+  await script(PDFJS + 'pdf.min.js'); await script(PDFJS + 'pdf.worker.min.js');
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js';
+  return window.pdfjsLib;
+})().catch(e => { pdfReady = null; throw e; });
+const isPdf = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+async function pdfPages(f, room) {
+  const lib = await loadPdf();
+  const doc = await lib.getDocument({ data: new Uint8Array(await f.arrayBuffer()), isEvalSupported: false }).promise;
+  const out = [];
+  for (let n = 1; n <= Math.min(doc.numPages, room); n++) {
+    $('gost').textContent = `Leser PDF, side ${n} av ${doc.numPages} …`;
+    const pg = await doc.getPage(n), v0 = pg.getViewport({ scale: 1 });
+    const v = pg.getViewport({ scale: 1400 / Math.max(v0.width, v0.height) });
+    const c = document.createElement('canvas'); c.width = Math.round(v.width); c.height = Math.round(v.height);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    await pg.render({ canvasContext: g, viewport: v }).promise;
+    const b = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.8));
+    out.push({ blob: b, w: c.width, h: c.height, url: URL.createObjectURL(b) });
+  }
+  if (doc.numPages > room) $('gost').textContent = `Bare de første ${room} sidene ble tatt med (maks 10 bilder og sider).`; else $('gost').textContent = '';
+  doc.destroy();
+  return out;
+}
 async function addFiles(list) {
   for (const f of list) {
-    try { const j = await toJpeg(f); j.data = await b64(j.blob); j.id = 'tk' + Date.now().toString(36) + Math.random().toString(16).slice(2, 8); imgs.push(j); }
-    catch (e) { $('gost').textContent = e.message; }
+    const room = 10 - imgs.length; if (room <= 0) { $('gost').textContent = 'Maks 10 bilder og sider.'; break; }
+    try {
+      const got = isPdf(f) ? await pdfPages(f, room) : [await toJpeg(f)];
+      for (const j of got) { j.data = await b64(j.blob); j.id = 'tk' + Date.now().toString(36) + Math.random().toString(16).slice(2, 8); imgs.push(j); }
+    } catch (e) { $('gost').textContent = (e && e.name === 'PasswordException') ? 'PDF-en er passordbeskyttet.' : (e && e.message) || 'Kunne ikke lese fila.'; }
+    drawThumbs();
   }
-  drawThumbs(); ready();
+  ready();
 }
 function drawThumbs() {
   $('thumbs').replaceChildren(...imgs.map((m, i) => h('div', { class: 'thumb' }, h('img', { src: m.url, alt: 'Bilde ' + (i + 1) }), h('button', { 'aria-label': 'Fjern bilde ' + (i + 1), onclick: () => { URL.revokeObjectURL(m.url); imgs.splice(i, 1); drawThumbs(); ready(); } }, '×'))));
@@ -213,7 +246,7 @@ $('drop').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 
 $('file').addEventListener('change', e => { addFiles([...e.target.files]); e.target.value = ''; });
 $('drop').addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('on'); });
 $('drop').addEventListener('dragleave', () => $('drop').classList.remove('on'));
-$('drop').addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('on'); addFiles([...e.dataTransfer.files].filter(f => f.type.startsWith('image/'))); });
+$('drop').addEventListener('drop', e => { e.preventDefault(); $('drop').classList.remove('on'); addFiles([...e.dataTransfer.files].filter(f => f.type.startsWith('image/') || isPdf(f))); });
 const ready = () => { $('go').disabled = !(sample && TPL[$('tpl').value] && imgs.length && !ctl); };
 
 // ---------- Tolkning ----------
@@ -247,9 +280,16 @@ $('go').addEventListener('click', async () => {
     const lim = await sample.limits().catch(() => null);
     const max = lim && lim.images ? lim.images.maxCount : 0;
     if (!max) throw { code: 'images_unavailable' };
-    if (imgs.length > max) $('gost').textContent = `Bare de ${max} første bildene sendes til tolkning.`;
-    const res = await sample.json(prompt(tpl), { images: imgs.slice(0, max).map(m => m.blob), signal: ctl.signal, modelTier: 'complex' });
-    if (!res || !Array.isArray(res.rows) || !res.rows.length) throw { code: 'empty', message: 'Fant ingen rader i bildene.' };
+    // Flere bilder enn Claude tar i ett kall: tolk i omganger og slå sammen radene
+    const res = { rows: [], kommentar: [] }, parts = Math.ceil(imgs.length / max);
+    for (let i = 0; i < parts; i++) {
+      if (parts > 1) $('gost').textContent = `Tolker del ${i + 1} av ${parts} …`;
+      const r = await sample.json(prompt(tpl) + (parts > 1 ? `\n\nDette er del ${i + 1} av ${parts} av samme dokument.` : ''), { images: imgs.slice(i * max, (i + 1) * max).map(m => m.blob), signal: ctl.signal, modelTier: 'complex' });
+      if (r && Array.isArray(r.rows)) res.rows.push(...r.rows);
+      if (r && r.kommentar) res.kommentar.push(String(r.kommentar));
+    }
+    res.kommentar = res.kommentar.join(' ');
+    if (!res.rows.length) throw { code: 'empty', message: 'Fant ingen rader i bildene.' };
     rows = res.rows.map(r => normRow(tpl, r));
     await markDone(tpl);
     $('comment').replaceChildren(res.kommentar ? h('div', { class: 'msg' }, String(res.kommentar)) : '');
